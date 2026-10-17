@@ -38,7 +38,6 @@ public class LlamaGuardConfig extends BaseConfigManager {
         cache("defense.only-tamed", raw().getBoolean("defense.only-tamed", false));
         cache("defense.include-trader-llamas", raw().getBoolean("defense.include-trader-llamas", true));
         cache("defense.keep-vanilla-targets", raw().getBoolean("defense.keep-vanilla-targets", true));
-        cache("defense.clear-when-no-phantom", raw().getBoolean("defense.clear-when-no-phantom", false));
         cache("defense.max-llamas-per-player", raw().getInt("defense.max-llamas-per-player", 0));
 
         cache("combat.mode", raw().getString("combat.mode", "hybrid"));
@@ -46,10 +45,14 @@ public class LlamaGuardConfig extends BaseConfigManager {
         cache("combat.bonus-damage", raw().getDouble("combat.bonus-damage", 0.0));
         cache("combat.fire-ticks", raw().getInt("combat.fire-ticks", 0));
         cache("combat.max-spits-per-second", raw().getInt("combat.max-spits-per-second", 200));
+        cache("combat.clear-unreachable-targets", raw().getBoolean("combat.clear-unreachable-targets", true));
         cache("combat.extra-spit.cooldown-ticks", raw().getLong("combat.extra-spit.cooldown-ticks", 5L));
-        cache("combat.extra-spit.speed", raw().getDouble("combat.extra-spit.speed", 1.5));
+        cache("combat.extra-spit.speed", raw().getDouble("combat.extra-spit.speed", 2.5));
         cache("combat.extra-spit.inaccuracy", raw().getDouble("combat.extra-spit.inaccuracy", 0.0));
-        cache("combat.extra-spit.lead-ticks", raw().getInt("combat.extra-spit.lead-ticks", 10));
+        cache("combat.extra-spit.gravity", raw().getDouble("combat.extra-spit.gravity", 0.06));
+        cache("combat.extra-spit.drag", raw().getDouble("combat.extra-spit.drag", 0.99));
+        cache("combat.extra-spit.max-flight-ticks", raw().getInt("combat.extra-spit.max-flight-ticks", 100));
+        cache("combat.extra-spit.trajectory", raw().getString("combat.extra-spit.trajectory", "flat"));
         cache("combat.extra-spit.max-distance", raw().getDouble("combat.extra-spit.max-distance", 24.0));
         cache("combat.extra-spit.play-sound", raw().getBoolean("combat.extra-spit.play-sound", true));
 
@@ -107,10 +110,6 @@ public class LlamaGuardConfig extends BaseConfigManager {
         return getBoolean("defense.keep-vanilla-targets");
     }
 
-    public boolean clearWhenNoPhantom() {
-        return getBoolean("defense.clear-when-no-phantom");
-    }
-
     /** 0 = 不限。 */
     public int maxLlamasPerPlayer() {
         return Math.max(0, getInt("defense.max-llamas-per-player"));
@@ -151,6 +150,11 @@ public class LlamaGuardConfig extends BaseConfigManager {
         return Math.max(0, getInt("combat.max-spits-per-second"));
     }
 
+    /** 弹道无解时是否清空羊驼当前的幻翼目标（防止原版 AI 继续空吐）。 */
+    public boolean clearUnreachableTargets() {
+        return getBoolean("combat.clear-unreachable-targets");
+    }
+
     public long extraSpitCooldownTicks() {
         return Math.max(1L, getLong("combat.extra-spit.cooldown-ticks"));
     }
@@ -168,8 +172,22 @@ public class LlamaGuardConfig extends BaseConfigManager {
         return Math.max(0.0, getDouble("combat.extra-spit.inaccuracy"));
     }
 
-    public int extraSpitLeadTicks() {
-        return Math.max(0, getInt("combat.extra-spit.lead-ticks"));
+    public double extraSpitGravity() {
+        return Math.max(0.0, Math.min(0.5, getDouble("combat.extra-spit.gravity")));
+    }
+
+    public double extraSpitDrag() {
+        return Math.max(0.5, Math.min(0.999999, getDouble("combat.extra-spit.drag")));
+    }
+
+    public int extraSpitMaxFlightTicks() {
+        return Math.max(1, Math.min(400, getInt("combat.extra-spit.max-flight-ticks")));
+    }
+
+    /** flat = 平射（取最短飞行时间解）；high = 高抛。 */
+    public String extraSpitTrajectory() {
+        String mode = getString("combat.extra-spit.trajectory");
+        return mode != null && mode.equalsIgnoreCase("high") ? "high" : "flat";
     }
 
     public double extraSpitMaxDistance() {

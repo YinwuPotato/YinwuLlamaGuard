@@ -28,18 +28,12 @@ defense:
   target-radius-horizontal: 24.0
   target-radius-vertical: 48.0
 
-  # 扫描间隔（tick）。默认 5，与额外发射的冷却对齐
-  check-interval-ticks: 5
-
   # 已定：所有羊驼都参战（野生 / 已驯服 / 商队羊驼）
   only-tamed: false
   include-trader-llamas: true
 
   # 羊驼已有非幻翼目标（例如正在回击狼）时，是否不抢它的目标
   keep-vanilla-targets: true
-
-  # 范围内没有幻翼时，是否清空插件先前给它设的幻翼目标
-  clear-when-no-phantom: false
 
   # 性能保护：每个玩家最多带动多少只羊驼参战（0 = 不限）
   max-llamas-per-player: 0
@@ -54,6 +48,9 @@ combat:
   # extra-spit   = 只由插件发射（不建议，会改变观感）
   mode: hybrid
 
+  # 弹道解算发现打不到时，清空羊驼当前的幻翼目标（原版 AI 也会停止空吐）
+  clear-unreachable-targets: true
+
   # 以下四项默认都不改变原版数值；只有你主动改才会生效
   spit-damage-multiplier: 1.0
   bonus-damage: 0.0
@@ -62,12 +59,19 @@ combat:
   extra-spit:
     # 额外发射的冷却（tick）：5 = 0.25 秒一发（原版羊驼是 40 tick）
     cooldown-ticks: 5
-    # 投射物速度（原版羊驼用 1.5）
-    speed: 1.5
+    # 口水初速（格/tick）。原版是 1.5，但带重力后打不了多高；
+    # 2.5 能覆盖常见空战距离，3.0 更远更快。改这个值后弹道会自动重算。
+    speed: 2.5
     # 散布：0 = 精准瞄准（命中率高）；原版是 10
     inaccuracy: 0.0
-    # 预判提前量（tick）：按幻翼当前速度外推，幻翼俯冲很快，不预判基本打空
-    lead-ticks: 10
+    # 26.3 服务端 LlamaSpit 的真实物理参数：
+    # 每 tick 先位移，再乘 0.99 空气阻力，最后向下 0.06 格
+    gravity: 0.06
+    drag: 0.99
+    # 最长飞行时间（tick）。超过仍无解就判定为攻击范围外，直接停火
+    max-flight-ticks: 100
+    # flat = 平射（取最早命中的解，推荐）；high = 高抛（取较晚的解）
+    trajectory: flat
     # 超过该水平距离不发射（一般与 target-radius-horizontal 一致）
     max-distance: 24.0
     # 发射时补播原版音效（launchProjectile 自身不带音效）

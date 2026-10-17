@@ -62,6 +62,8 @@ public class YinwuLlamaGuardPlugin extends YinwuPlugin {
                 + "，搜索=水平 " + config.targetRadiusHorizontal() + " / 垂直 " + config.targetRadiusVertical()
                 + "，模式=" + config.combatMode()
                 + "，额外发射冷却=" + config.extraSpitCooldownTicks() + " tick"
+                + "，口水速度=" + config.extraSpitSpeed() + " 格/tick"
+                + "，弹道=" + config.extraSpitTrajectory()
                 + "，全局上限=" + (config.maxSpitsPerSecond() == 0 ? "不限" : config.maxSpitsPerSecond() + "/秒")
                 + (isFolia() ? "（Folia 区域线程）" : "（Paper 主线程）"));
     }

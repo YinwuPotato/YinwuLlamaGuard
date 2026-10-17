@@ -3,6 +3,10 @@
 > 功能：**让玩家 32 格范围内的羊驼自动攻击幻翼。**
 > 目标平台：Sur（Paper 1.21.4 / Folia 兼容）｜前置：YinwuPluginLib｜持久化：YAML｜界面：无｜软依赖：无
 
+> **v1.1 更新（2026-10-17）**：26.3 的 `LlamaSpit` 带有重力（0.06/tick）和阻力（0.99/tick），
+> 固定 `lead-ticks` 的直线预判不再使用。现由 `BallisticSolver` 逐 tick 解算平射/高抛两解，
+> 速度可配置；无解时清空幻翼目标并停火。下文旧配置中的 `lead-ticks` 仅作历史记录。
+
 ---
 
 ## 1. 行为定义（可验收，不含歧义）
@@ -10,14 +14,14 @@
 | 编号 | 规则 |
 |---|---|
 | B1 | 玩家 P 在线时，与其距离 ≤ `player-radius`（默认 **32.0** 格）的羊驼进入**防卫模式**；**所有**羊驼都算（野生 / 已驯服 / 商队羊驼） |
-| B2 | 每只羊驼**各自独立**判定：在水平 **24** 格、垂直 **48** 格内寻找**距离自己最近**的幻翼作为目标（不与其他羊驼共享目标、不做统一分配） |
-| B3 | **原版攻击机制完整保留**：`llama.setTarget(phantom)` 让原版 `RangedAttackGoal` 照常工作，羊驼该吐就吐、该有的音效动画都在，**伤害仍是原版（约 1 点）** |
-| B3b | **额外发射（提高频率）**：插件按更短冷却（默认 **5 tick = 0.25 秒**）直接 `launchProjectile(LlamaSpit.class, 预判方向)` 再补一发 —— 投射物走原版逻辑，**伤害仍是原版**，只是"吐得更勤" |
+| B2 | 每只羊驼**各自独立**判定：在水平 **24** 格、垂直 **48** 格内逐只解算弹道，选择**最早可命中**的幻翼（不与其他羊驼共享目标、不做统一分配） |
+| B3 | **原版攻击机制保留**：只有弹道有解时才 `llama.setTarget(phantom)`，让原版 `RangedAttackGoal` 照常工作；**伤害仍是原版（约 1 点）** |
+| B3b | **额外发射（提高频率）**：插件按更短冷却（默认 **5 tick = 0.25 秒**）用 `BallisticSolver` 求平射/高抛解，再 `launchProjectile(LlamaSpit.class, 解算初速)`；**伤害仍是原版** |
 | B4 | 玩家离开 32 格 → 该羊驼**退出防卫模式**；插件不主动清空它已有的非幻翼目标（可配） |
 | B5 | 羊驼原有行为（被狼/玩家激怒后回击、商队羊驼跟随商人）**不被破坏**；原版攻击间隔（40 tick）也不改 |
 | B6 | 每只羊驼可被单独开关（`/ylg toggle`），状态**持久化**，重启后保留 |
 | B7 | 统计每只羊驼的 `spits`（发射次数）与 `kills`（击杀幻翼数），存 `data.yml` |
-| B8 | 无幻翼时不产生任何额外动作（不做无用扫描、不发投射物） |
+| B8 | 无幻翼或弹道无解时不产生投射物；无解时清空幻翼目标，连原版 AI 也停火 |
 | B9 | **全局发射上限**：所有羊驼合计每秒最多 `max-spits-per-second`（默认 **200**）发，超出则本轮丢弃 —— 防止多羊驼时投射物把 TPS 拖垮 |
 
 ### 两个半径的中心（必须分清，实现时容易搞混）
@@ -49,6 +53,7 @@ Sur\YinwuLlamaGuard-羊驼防卫\
    │  ├─ config\LlamaGuardConfig.java    # extends BaseConfigManager
    │  ├─ command\LlamaGuardCommand.java  # /yinwullama（别名 /ylg）
    │  ├─ defense\LlamaDefenseManager.java# 核心：定时扫描 + 目标分配（Folia 线程模型见 §4）
+   │  ├─ defense\BallisticSolver.java   # 重力/阻力弹道解算（平射/高抛双解）
    │  ├─ listener\DefenseListener.java   # 投射物/伤害/死亡事件：战斗调优 + 统计
    │  └─ data\LlamaStatsStore.java       # data.yml 读写（异步落盘）
    └─ resources\
@@ -73,12 +78,11 @@ defense:
   player-radius: 32.0         # B1：玩家附近的羊驼才参战（立方体判定，见 use-sphere-check）
   use-sphere-check: false     # false = 立方体（Bukkit 原生，快）；true = 额外做一次真实距离过滤
   target-radius-horizontal: 24.0  # B2：羊驼搜索幻翼的水平半径
-  target-radius-vertical: 48.0    # B2：垂直半径单独放大 —— 幻翼在高空，否则会出现"头顶打不到"
+  target-radius-vertical: 48.0    # B2：搜索范围；能否命中另由弹道包线决定
   check-interval-ticks: 5     # 扫描间隔（tick）；与额外发射冷却对齐
   only-tamed: false           # 已定：false（所有羊驼都参战）
   include-trader-llamas: true # 已定：true（商队羊驼也参战）
   keep-vanilla-targets: true  # 羊驼已有非幻翼目标（如狼）时不抢目标
-  clear-when-no-phantom: false# 无幻翼时是否清空插件设置的幻翼目标
   max-llamas-per-player: 0    # 0 = 不限；限制每个玩家带动的参战羊驼数（性能保护）
   max-assign-per-tick: 0      # 0 = 不限；限制单轮 setTarget 次数
 
@@ -92,9 +96,12 @@ combat:
   knockback-multiplier: 1.0   # 击退倍率（1.0 = 原版）
   extra-spit:
     cooldown-ticks: 5         # 已定：0.25 秒一发（原版 40 tick 的 8 倍频率）
-    speed: 1.5                # 与原版羊驼一致
+    speed: 2.5                # 口水初速（格/tick）；原版 1.5，带重力后攻击包线较小
     inaccuracy: 0.0           # 0 = 精准（命中率更高；原版是 10）
-    lead-ticks: 10            # 预判提前量：按幻翼当前速度外推多少 tick
+    gravity: 0.06             # 26.3 实测：每 tick 下坠
+    drag: 0.99                # 26.3 实测：每 tick 空气阻力
+    max-flight-ticks: 100     # 超过仍无解 → 判定攻击范围外，停火
+    trajectory: flat          # flat = 平射（最早解）；high = 高抛（较晚解）
     max-distance: 24.0        # 超过水平此距离不发射（与搜索半径一致）
     play-sound: true          # 手动补播原版 LLAMA_SPIT 音效（launchProjectile 不自带）
   max-spits-per-second: 200   # B9：全局发射上限，保护 TPS
@@ -130,18 +137,19 @@ SchedulerUtil.globalTimer(..., 初始延迟 1L, 周期 check-interval-ticks=5)  
         ├─ 若范围内没有幻翼 → 直接返回（B8：不做无用功、不发投射物）
         └─ 对每只羊驼 L：scheduler().atEntity(L, …)                     ← L 的所属区域线程
            ├─ L.getNearbyEntities(水平24 / 垂直48)  ← 在 L 自己的线程上取，避免跨区域读实体
-           ├─ 选【离 L 最近】的幻翼（每只羊驼独立判定，不共享目标）
-           ├─ llama.setTarget(phantom)          ← 原版机制照常（B3）
+           ├─ 逐只幻翼解算弹道，选【最早可命中】的目标（每只羊驼独立）
+           ├─ 有解才 llama.setTarget(phantom)   ← 原版机制照常（B3）
            ├─ 额外发射：若距上次发射 ≥ extra-spit.cooldown-ticks(5)
-           │    ├─ 目标点 = 幻翼位置 + 幻翼速度 × lead-ticks(10)   ← 预判
-           │    ├─ llama.launchProjectile(LlamaSpit.class, 方向×speed)  ← 伤害仍是原版
+           │    ├─ 由 BallisticSolver 求平射/高抛解，得到初速与预瞄点
+           │    ├─ llama.launchProjectile(LlamaSpit.class, 解算初速)  ← 伤害仍是原版
            │    ├─ 手动补播 Sound.LLAMA_SPIT（launchProjectile 不自带音效）
            │    └─ spits++（统计）
            ├─ 全局限流：本秒累计发射数 ≥ max-spits-per-second(200) → 本轮丢弃（B9）
            └─ 记录本轮分配（内存计数，供 /ylg info 显示）
 ```
 
-**为什么要"预判"**：`launchProjectile` 是直线发射，而幻翼在俯冲时速度很快（水平可达 ~0.6 格/tick），不做提前量几乎必空。`lead-ticks` 默认 10 是按"投射物飞行时间"估的初值，实测可调。
+**为什么必须解算弹道**：26.3 的 `LlamaSpit` 不是直线：每 tick 位移后乘 `0.99` 阻力、再下坠 `0.06`。
+固定提前量既算不准飞行时间，也忽略重力；同一目标通常有平射/高抛两解，速度不足则无解。
 
 **硬性规则**
 - 任何实体操作都在**该实体自己的调度器**上执行；**绝不跨区域** `setTarget` / `getNearbyEntities` / 读写实体状态
@@ -211,7 +219,7 @@ Tab 补全：子命令 + 权限过滤（管理员才补 `reload`/`purge`）。
 | 2 | **投射物数量**：0.25 秒一发 × N 只羊驼 → 50 只 = 每秒 200 发，是真实的 TPS 风险 | B9 全局上限 `max-spits-per-second: 200`；`check-interval-ticks` 与冷却对齐（5）；`/ylg info` 报告实际发射速率 |
 | 3 | **不缩放伤害**（已定）→ 幻翼 20 HP 需要约 20 次命中才死 | 靠**频率**取胜（原版 40 tick + 插件 5 tick ≈ 8 倍）；多羊驼叠加即可快速清空；不改动原版 spit 伤害 |
 | 4 | **`launchProjectile` 不带原版音效/动画** | 手动 `world.playSound(..., Sound.LLAMA_SPIT, ...)`（默认开启）；观感与原版一致 |
-| 5 | **直线弹道打不中高空目标** | `lead-ticks: 10` 预判 + `inaccuracy: 0` 精准；实测后可调 |
+| 5 | **弹道打不中高空目标** | `BallisticSolver` 按真实重力/阻力求双解；`speed` 可调；无解时停火 |
 | 6 | **性能**：玩家 × 羊驼 × 附近实体扫描 | 无幻翼直接剪枝；提供 `check-interval-ticks` / `max-llamas-per-player` / `max-assign-per-tick`；`/ylg info` 报扫描耗时 |
 | 7 | **Folia 线程安全** | §4 的线程模型 + 只用 `SchedulerUtil`；验收时专门检查日志有无 "Thread failed main thread check" |
 | 8 | **多只羊驼打同一只幻翼** | **按设计如此**（每只羊驼独立选最近的，用户已确认），不做统一分配 |
@@ -227,7 +235,7 @@ Tab 补全：子命令 + 权限过滤（管理员才补 `reload`/`purge`）。
 | 3 | **伤害未被改动** | 命中幻翼的伤害与**原版 spit 相同**（约 1 点），插件不缩放 |
 | 4 | **原版机制未被破坏** | 不替换/禁用原版攻击；羊驼被狼或玩家激怒后仍能正常回击 |
 | 5 | **中心正确性** | 玩家离羊驼 > 32 格 → 该羊驼停止参战；**玩家站在 24 格外但羊驼 20 格内有幻翼 → 仍然要打**（证明搜索以羊驼为中心） |
-| 6 | **垂直判定** | 幻翼在羊驼正上方 40 格 → 仍被锁定（验证 48 的垂直半径，而水平 24 不会漏） |
+| 6 | **垂直判定** | 幻翼在搜索范围（垂直 48）内会进入候选；弹道有解才吐，`/ylg info` 显示无解次数 |
 | 7 | **全局限流** | 把 `max-spits-per-second` 调到 20 并放 20 只羊驼 → 实际发射速率被压到 ~20/秒，日志/`info` 可见丢弃计数 |
 | 8 | **单只开关持久化** | `/ylg toggle` 关掉某只 → 不再参战；**重启后依然关闭**（`data.yml` 生效） |
 | 9 | **统计** | 击杀幻翼后 `/ylg stats` 数字 +1，`data.yml` 有对应记录 |
@@ -254,8 +262,8 @@ Tab 补全：子命令 + 权限过滤（管理员才补 `reload`/`purge`）。
 |---|---|---|
 | 1 | 哪些羊驼参战 | **范围内所有羊驼**（野生 / 已驯服 / 商队羊驼全含） |
 | 2 | 伤害与频率 | **伤害保持原版不变**（不缩放、不禁用原版机制）；靠**额外发射**提高频率：冷却 **5 tick = 0.25 秒**，全局上限 **200 发/秒** |
-| 3 | 攻击实现 | **hybrid**：原版 `setTarget` + `RangedAttackGoal` 照常工作，插件再按 5 tick 补发 `LlamaSpit`（预判弹道，手动补音效） |
-| 4 | 打哪些幻翼 | **范围内所有幻翼**；**每只羊驼各自独立**选**离自己最近**的那只（不共享目标、不做统一分配） |
+| 3 | 攻击实现 | **hybrid**：原版 `setTarget` + `RangedAttackGoal` 照常工作，插件再按 5 tick 补发 `LlamaSpit`（真实重力/阻力弹道，手动补音效） |
+| 4 | 打哪些幻翼 | **范围内所有幻翼**；**每只羊驼各自独立**选**最早可命中**的那只（不共享目标、不做统一分配；v1.1 起按弹道可达性筛选） |
 | 5 | 搜索范围 | 以**羊驼**为中心：水平 **24** 格 / 垂直 **48** 格 |
 | 6 | 参战判定 | 以**玩家**为参照：**32** 格（等价于"羊驼 32 格内有玩家"） |
 
@@ -267,6 +275,6 @@ Tab 补全：子命令 + 权限过滤（管理员才补 `reload`/`purge`）。
 
 按 §10 的四步实现，每步用 `自动化\compile-check.bat YinwuLlamaGuard` 验到零错误：
 1. 配置类 + 命令框架（help/info/reload）+ `plugin.yml` / `config.yml`
-2. `LlamaDefenseManager`（§4 线程模型 + 最近目标选择 + 5 tick 额外发射 + 全局限流）
+2. `LlamaDefenseManager`（§4 线程模型 + 弹道可达目标选择 + 5 tick 额外发射 + 全局限流）
 3. 统计 + `data.yml` 持久化 + `toggle` / `stats`
 4. `README.md` / `CLAUDE.md` 定稿 + 验收脚本

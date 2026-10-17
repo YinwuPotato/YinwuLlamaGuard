@@ -11,7 +11,7 @@
 
 ## 三条不可动摇的设计约束（改代码前先读）
 1. **两个半径的中心不同**：参战判定以【玩家】为中心 32 格；搜索幻翼以【羊驼】为中心（水平 24 / 垂直 48）。别写反。
-2. **不改原版数值**：原版 `setTarget` + `RangedAttackGoal` 完整保留；伤害保持原版（约 1 点）。插件只是**额外补发**投射物来提高频率。`spit-damage-multiplier` / `bonus-damage` 默认 1.0 / 0.0，不主动改。
+2. **弹道必须按真实物理解算**：26.3 的 `LlamaSpit` 每 tick 位移后乘 `0.99` 阻力、再下坠 `0.06`；固定提前量是错的。用 `BallisticSolver` 求平射/高抛两解，**无解必须停火**。伤害保持原版（约 1 点），`spit-damage-multiplier` / `bonus-damage` 默认 1.0 / 0.0。
 3. **线程模型**：全局定时器 → `atEntity(玩家)` 派发 → `atEntity(羊驼)` 内查询与操作。**绝不跨区域** `setTarget` / `getNearbyEntities` / 读写实体；落盘走 `async`。
 
 ## 共享规则（适用于所有 Yinwu 插件）

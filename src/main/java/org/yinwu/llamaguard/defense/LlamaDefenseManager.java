@@ -57,13 +57,25 @@ public class LlamaDefenseManager {
     /** 当前这一秒内插件发射了多少发（全局限流用）。 */
     private final AtomicInteger spitsThisWindow = new AtomicInteger();
     private volatile long windowStart = System.currentTimeMillis();
-    private volatile int rateLimitedTotal;
-    private volatile int extraSpitsTotal;
+    private final AtomicInteger rateLimitedTotal = new AtomicInteger();
+    private final AtomicInteger extraSpitsTotal = new AtomicInteger();
 
     /** 上一轮扫描的统计（供 /ylg info）。 */
     private final AtomicInteger handledLlamas = new AtomicInteger();
     private volatile int lastHandled;
     private volatile long lastDispatchMicros;
+    private final AtomicInteger noSolutionTotal = new AtomicInteger();
+    private volatile double lastFlightTicks;
+    private volatile double lastLaunchPitch;
+    private volatile String lastArc = "-";
+
+    /** 一次锁定的目标与对应弹道解。 */
+    private record Engagement(Phantom target, BallisticSolver.Solution solution) {
+    }
+
+    /** 目标搜索结果；sawPhantom 只用于区分“附近没幻翼”和“有幻翼但打不到”。 */
+    private record TargetSearch(Engagement engagement, boolean sawPhantom) {
+    }
 
     public LlamaDefenseManager(YinwuLlamaGuardPlugin plugin, LlamaGuardConfig config, LlamaStatsStore stats) {
         this.plugin = plugin;
@@ -193,57 +205,100 @@ public class LlamaDefenseManager {
             llamaOwners.remove(llama.getUniqueId());
         }
 
-        Phantom target = findNearestPhantom(llama);
-        if (target == null) {
-            if (config.clearWhenNoPhantom() && llama.getTarget() instanceof Phantom) {
+        // 保留原版机制：羊驼正忙着打别的东西（比如狼）时不抢
+        LivingEntity current = llama.getTarget();
+        if (config.modeUsesVanillaAi() && config.keepVanillaTargets()
+                && current != null && !(current instanceof Phantom)
+                && !current.isDead() && current.isValid()) {
+            return;
+        }
+
+        TargetSearch search = findEngagement(llama);
+        Engagement engagement = search.engagement();
+        if (engagement == null) {
+            if (search.sawPhantom()) {
+                noSolutionTotal.incrementAndGet();
+            }
+            // 没有弹道解就不攻击；连原版 AI 的幻翼目标也清掉，避免继续空吐
+            if (config.clearUnreachableTargets() && llama.getTarget() instanceof Phantom) {
                 llama.setTarget(null);
             }
             return;
         }
 
+        Phantom target = engagement.target();
         entry.lastSeen = System.currentTimeMillis();
 
-        // 保留原版机制：羊驼正忙着打别的东西（比如狼）时不抢
         if (config.modeUsesVanillaAi()) {
-            LivingEntity current = llama.getTarget();
-            if (config.keepVanillaTargets() && current != null && !(current instanceof Phantom)
-                    && !current.isDead() && current.isValid()) {
-                return;
-            }
             llama.setTarget(target);
         }
 
         if (config.modeUsesExtraSpit()) {
-            maybeExtraSpit(llama, target);
+            maybeExtraSpit(llama, target, engagement.solution());
         }
     }
 
-    /** 在自己（羊驼）的区域线程里查询附近实体并选最近的幻翼。 */
-    private Phantom findNearestPhantom(Llama llama) {
+    /**
+     * 在自己（羊驼）的区域线程里查询附近幻翼，并逐只解算弹道。
+     * 选择飞行时间最短的可命中目标；全部无解则返回 null（停火）。
+     */
+    private TargetSearch findEngagement(Llama llama) {
         double h = config.targetRadiusHorizontal();
         double v = config.targetRadiusVertical();
-        Location origin = llama.getLocation();
+        Vector origin = llama.getEyeLocation().toVector();
+        double maxDistance = config.extraSpitMaxDistance();
 
-        Phantom best = null;
-        double bestDistance = Double.MAX_VALUE;
+        Engagement best = null;
+        double bestScore = Double.MAX_VALUE;
+        boolean sawPhantom = false;
         for (Entity entity : llama.getNearbyEntities(h, v, h)) {
             if (!(entity instanceof Phantom phantom) || phantom.isDead() || !phantom.isValid()) {
                 continue;
             }
-            double distance = origin.distanceSquared(phantom.getLocation());
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = phantom;
+            sawPhantom = true;
+
+            Vector target = phantom.getBoundingBox().getCenter();
+            double horizontalDistance = Math.hypot(
+                    target.getX() - origin.getX(),
+                    target.getZ() - origin.getZ());
+            if (horizontalDistance > maxDistance) {
+                continue;
+            }
+
+            List<BallisticSolver.Solution> solutions = BallisticSolver.solve(
+                    origin,
+                    target,
+                    phantom.getVelocity(),
+                    ballisticSpeed(),
+                    config.extraSpitGravity(),
+                    config.extraSpitDrag(),
+                    config.extraSpitMaxFlightTicks());
+            if (solutions.isEmpty()) {
+                continue;
+            }
+
+            BallisticSolver.Solution solution = config.extraSpitTrajectory().equals("high")
+                    ? solutions.get(solutions.size() - 1)
+                    : solutions.get(0);
+            double score = solution.flightTicks() + Math.sqrt(origin.distanceSquared(target)) * 0.02;
+            if (score < bestScore) {
+                bestScore = score;
+                best = new Engagement(phantom, solution);
             }
         }
-        return best;
+        return new TargetSearch(best, sawPhantom);
+    }
+
+    /** 纯原版 AI 模式的弹道按原版 1.5 计算；插件补发模式才使用配置速度。 */
+    private double ballisticSpeed() {
+        return config.modeUsesExtraSpit() ? config.extraSpitSpeed() : 1.5;
     }
 
     /**
      * 额外补发一发 LlamaSpit —— 只提高频率，不改变伤害（投射物走原版逻辑）。
      * 距离、冷却、全局限流三道闸门。
      */
-    private void maybeExtraSpit(Llama llama, Phantom target) {
+    private void maybeExtraSpit(Llama llama, Phantom target, BallisticSolver.Solution solution) {
         UUID id = llama.getUniqueId();
         long now = System.currentTimeMillis();
 
@@ -253,23 +308,12 @@ public class LlamaDefenseManager {
         }
 
         if (config.maxSpitsPerSecond() > 0 && spitsThisWindow.get() >= config.maxSpitsPerSecond()) {
-            rateLimitedTotal++;
+            rateLimitedTotal.incrementAndGet();
             return;
         }
 
         Location eye = llama.getEyeLocation();
-        Location aimPoint = target.getLocation().add(0.0, target.getHeight() * 0.5, 0.0);
-
-        double dx = aimPoint.getX() - eye.getX();
-        double dz = aimPoint.getZ() - eye.getZ();
-        if (Math.sqrt(dx * dx + dz * dz) > config.extraSpitMaxDistance()) {
-            return;
-        }
-
-        // 预判：按幻翼当前速度外推 lead-ticks
-        Vector direction = aimPoint.toVector()
-                .add(target.getVelocity().multiply(config.extraSpitLeadTicks()))
-                .subtract(eye.toVector());
+        Vector direction = solution.launchVelocity();
         if (direction.lengthSquared() < 1.0E-6) {
             return;
         }
@@ -291,13 +335,19 @@ public class LlamaDefenseManager {
 
         lastExtraSpit.put(id, now);
         spitsThisWindow.incrementAndGet();
-        extraSpitsTotal++;
+        extraSpitsTotal.incrementAndGet();
+        lastFlightTicks = solution.flightTicks();
+        lastLaunchPitch = solution.pitchDegrees();
+        lastArc = solution.arc() == BallisticSolver.Arc.FLAT ? "平射" : "高抛";
 
         if (config.extraSpitPlaySound()) {
             llama.getWorld().playSound(eye, Sound.ENTITY_LLAMA_SPIT, 1.0f, 1.0f);
         }
         plugin.debug("额外发射：羊驼 " + id + " → 幻翼 " + target.getUniqueId()
-                + "（本轮已发 " + spitsThisWindow.get() + " 发）");
+                + "，速度 " + String.format("%.2f", direction.length()) + " 格/tick"
+                + "，飞行 " + String.format("%.2f", solution.flightTicks()) + " tick"
+                + "，仰角 " + String.format("%.1f", solution.pitchDegrees()) + "°"
+                + "，" + lastArc + "（本轮已发 " + spitsThisWindow.get() + " 发）");
     }
 
     // ---- 供 /ylg info ----
@@ -311,11 +361,11 @@ public class LlamaDefenseManager {
     }
 
     public int extraSpitsTotal() {
-        return extraSpitsTotal;
+        return extraSpitsTotal.get();
     }
 
     public int rateLimitedTotal() {
-        return rateLimitedTotal;
+        return rateLimitedTotal.get();
     }
 
     public int currentSpitRate() {
@@ -324,6 +374,22 @@ public class LlamaDefenseManager {
 
     public int trackedLlamas() {
         return lastExtraSpit.size();
+    }
+
+    public int noSolutionTotal() {
+        return noSolutionTotal.get();
+    }
+
+    public double lastFlightTicks() {
+        return lastFlightTicks;
+    }
+
+    public double lastLaunchPitch() {
+        return lastLaunchPitch;
+    }
+
+    public String lastArc() {
+        return lastArc;
     }
 
     /** 击杀提示用：取这只羊驼的主人 UUID（可能为 null）。 */

@@ -104,9 +104,18 @@ public class LlamaGuardCommand implements CommandExecutor, TabCompleter {
                 + "§7，模式 §f" + config.combatMode());
         sender.sendMessage("§7额外发射冷却 §f" + config.extraSpitCooldownTicks() + " tick"
                 + "§7，全局上限 §f" + (config.maxSpitsPerSecond() == 0 ? "不限" : config.maxSpitsPerSecond() + "/秒"));
+        sender.sendMessage("§7弹道速度 §f" + config.extraSpitSpeed() + " 格/tick"
+                + "§7，重力 §f" + config.extraSpitGravity()
+                + "§7，阻力 §f" + config.extraSpitDrag()
+                + "§7，弹道 §f" + config.extraSpitTrajectory()
+                + "§7，最长 §f" + config.extraSpitMaxFlightTicks() + " tick");
         sender.sendMessage("§7本秒已发射 §f" + defense.currentSpitRate()
                 + "§7，累计 §f" + defense.extraSpitsTotal()
-                + "§7，被限流 §f" + defense.rateLimitedTotal());
+                + "§7，被限流 §f" + defense.rateLimitedTotal()
+                + "§7，无解停火 §f" + defense.noSolutionTotal());
+        sender.sendMessage("§7最近解算 §f" + String.format("%.2f", defense.lastFlightTicks()) + " tick"
+                + "§7，仰角 §f" + String.format("%.1f", defense.lastLaunchPitch()) + "°"
+                + "§7，弹道 §f" + defense.lastArc());
         sender.sendMessage("§7上轮参战羊驼 §f" + defense.lastHandledLlamas()
                 + "§7，有冷却记录的 §f" + defense.trackedLlamas());
         sender.sendMessage("§7本轮派发耗时 §f" + defense.lastDispatchMicros() + " µs"
