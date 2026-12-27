@@ -39,6 +39,7 @@ public class DefenseListener implements Listener {
     private final LlamaGuardConfig config;
     private final LlamaStatsStore stats;
     private final Map<UUID, Hit> lastHits = new ConcurrentHashMap<>();
+    private volatile long lastSweep;
 
     public DefenseListener(YinwuLlamaGuardPlugin plugin, LlamaGuardConfig config, LlamaStatsStore stats) {
         this.plugin = plugin;
@@ -49,23 +50,20 @@ public class DefenseListener implements Listener {
     /** 发射计数：原版机制发射的与插件补发的都会走到这里（单一计数来源）。 */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onLaunch(ProjectileLaunchEvent event) {
-        if (!(event.getEntity() instanceof LlamaSpit spit)) {
+        if (!config.enabled() || !config.statsEnabled() || !(event.getEntity() instanceof LlamaSpit spit)) {
             return;
         }
         ProjectileSource shooter = spit.getShooter();
         if (!(shooter instanceof Llama llama)) {
             return;
         }
-        LlamaStatsStore.Entry entry = stats.entry(llama.getUniqueId());
-        entry.spits++;
-        entry.lastSeen = System.currentTimeMillis();
-        stats.markDirty();
+        stats.update(llama.getUniqueId(), entry -> entry.spits++);
     }
 
     /** 命中幻翼：记录归属 + 可选的伤害调优（默认不改任何数值）。 */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onDamage(EntityDamageByEntityEvent event) {
-        if (!(event.getDamager() instanceof LlamaSpit spit)) {
+        if (!config.enabled() || !(event.getDamager() instanceof LlamaSpit spit)) {
             return;
         }
         ProjectileSource shooter = spit.getShooter();
@@ -77,7 +75,14 @@ public class DefenseListener implements Listener {
             return;
         }
 
-        lastHits.put(victim.getUniqueId(), new Hit(llama.getUniqueId(), System.currentTimeMillis()));
+        if (config.statsEnabled() || config.notifyOwner()) {
+            long now = System.currentTimeMillis();
+            if (lastSweep + ATTRIBUTION_WINDOW_MILLIS < now) {
+                lastSweep = now;
+                lastHits.entrySet().removeIf(e -> now - e.getValue().at() > ATTRIBUTION_WINDOW_MILLIS);
+            }
+            lastHits.put(victim.getUniqueId(), new Hit(llama.getUniqueId(), now));
+        }
 
         double multiplier = config.spitDamageMultiplier();
         double bonus = config.bonusDamage();
@@ -100,15 +105,15 @@ public class DefenseListener implements Listener {
             return;
         }
 
-        LlamaStatsStore.Entry entry = stats.entry(hit.llamaId());
-        entry.kills++;
-        entry.lastSeen = System.currentTimeMillis();
-        stats.markDirty();
+        if (!config.enabled()) return;
+        if (config.statsEnabled()) {
+            var entry = stats.update(hit.llamaId(), e -> e.kills++);
+            plugin.debug("幻翼被羊驼 " + hit.llamaId() + " 击杀（累计 " + entry.kills + "）");
+        }
 
         if (config.notifyOwner()) {
             notifyOwner(hit.llamaId());
         }
-        plugin.debug("幻翼被羊驼 " + hit.llamaId() + " 击杀（累计 " + entry.kills + "）");
     }
 
     /** 给羊驼主人发一条提示（主人 UUID 由管理器在羊驼线程里缓存，避免跨区域取实体）。 */

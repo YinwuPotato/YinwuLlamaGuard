@@ -22,15 +22,18 @@ public class LlamaStatsStore {
 
     /** 一只羊驼的记录。 */
     public static final class Entry {
-        public int spits;
-        public int kills;
-        public boolean enabled = true;
-        public long lastSeen = System.currentTimeMillis();
+        public volatile int spits;
+        public volatile int kills;
+        public volatile boolean enabled = true;
+        public volatile long lastSeen = System.currentTimeMillis();
     }
 
     private final YinwuLlamaGuardPlugin plugin;
     private final File file;
-    private final Map<UUID, Entry> entries = new ConcurrentHashMap<>();
+    private volatile Map<UUID, Entry> entries = new ConcurrentHashMap<>();
+    private final Object updates = new Object();
+    private volatile boolean loaded;
+    private volatile boolean writable;
     private final AtomicBoolean dirty = new AtomicBoolean(false);
     private Object saveTask;
 
@@ -53,23 +56,46 @@ public class LlamaStatsStore {
         return entries.size();
     }
 
+    /** 成组更新统计，避免多个区域同时计数和加载时丢失修改。 */
+    public Entry update(UUID id, java.util.function.Consumer<Entry> action) {
+        synchronized (updates) {
+            Entry entry = entry(id);
+            action.accept(entry);
+            entry.lastSeen = System.currentTimeMillis();
+            markDirty();
+            return entry;
+        }
+    }
+
     public void markDirty() {
         dirty.set(true);
     }
 
+    public boolean isLoaded() {
+        return loaded && writable;
+    }
+
     // ---- 读写 ----
 
-    public void load() {
-        entries.clear();
-        if (!file.exists()) {
-            return;
+    /** 先完整解析，再替换快照。若有尚未保存的运行时修改，优先保留内存数据。 */
+    public synchronized boolean load() {
+        if (isLoaded() && dirty.get()) return true;
+        Map<UUID, Entry> snapshot = new ConcurrentHashMap<>();
+        YamlConfiguration yml = new YamlConfiguration();
+        try {
+            if (file.exists()) yml.load(file);
+        } catch (IOException | org.bukkit.configuration.InvalidConfigurationException ex) {
+            writable = false;
+            plugin.getLogger().warning("读取 data.yml 失败，已暂停写入以保护原文件: " + ex.getMessage());
+            return false;
         }
-        YamlConfiguration yml = YamlConfiguration.loadConfiguration(file);
         ConfigurationSection section = yml.getConfigurationSection("llamas");
-        if (section == null) {
-            return;
+        if (section == null && yml.contains("llamas")) {
+            writable = false;
+            plugin.getLogger().warning("data.yml 中的 llamas 格式无效，已暂停写入");
+            return false;
         }
-        for (String key : section.getKeys(false)) {
+        if (section != null) for (String key : section.getKeys(false)) {
             try {
                 UUID id = UUID.fromString(key);
                 Entry entry = new Entry();
@@ -77,20 +103,33 @@ public class LlamaStatsStore {
                 entry.kills = section.getInt(key + ".kills", 0);
                 entry.enabled = section.getBoolean(key + ".enabled", true);
                 entry.lastSeen = section.getLong(key + ".last-seen", System.currentTimeMillis());
-                entries.put(id, entry);
+                snapshot.put(id, entry);
             } catch (IllegalArgumentException ex) {
-                plugin.getLogger().warning("data.yml 里有非法的羊驼 UUID，已忽略: " + key);
+                writable = false;
+                plugin.getLogger().warning("data.yml 中的羊驼 UUID 无效，已暂停写入: " + key);
+                return false;
             }
         }
+        synchronized (updates) {
+            if (!loaded || !dirty.get()) {
+                entries = snapshot;
+                dirty.set(false);
+            }
+            loaded = writable = true;
+        }
         plugin.getLogger().info("已载入 " + entries.size() + " 条羊驼记录");
+        return true;
     }
 
-    public void saveNow() {
+    public synchronized void saveNow() {
+        if (!isLoaded()) return;
         if (!plugin.getDataFolder().exists() && !plugin.getDataFolder().mkdirs()) {
             plugin.getLogger().warning("无法创建插件数据目录，data.yml 未保存");
             return;
         }
         try {
+            // 写入过程中产生的新修改必须留给下次保存。
+            dirty.set(false);
             YamlConfiguration yml = new YamlConfiguration();
             yml.set("version", 1);
             for (Map.Entry<UUID, Entry> pair : entries.entrySet()) {
@@ -101,12 +140,19 @@ public class LlamaStatsStore {
                 yml.set(base + ".enabled", entry.enabled);
                 yml.set(base + ".last-seen", entry.lastSeen);
             }
-            yml.save(file);
-            dirty.set(false);
+            var temp = file.toPath().resolveSibling("data.yml.tmp");
+            yml.save(temp.toFile());
+            try {
+                java.nio.file.Files.move(temp, file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException ex) {
+                java.nio.file.Files.move(temp, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
             if (plugin.isDebug()) {
                 plugin.debug("data.yml 已保存（" + entries.size() + " 条）");
             }
-        } catch (IOException ex) {
+        } catch (IOException | RuntimeException ex) {
+            dirty.set(true);
             plugin.getLogger().warning("保存 data.yml 失败: " + ex.getMessage());
         }
     }
@@ -126,7 +172,7 @@ public class LlamaStatsStore {
         }
     }
 
-    private void saveIfDirty() {
+    public synchronized void saveIfDirty() {
         if (dirty.get()) {
             saveNow();
         }
@@ -134,16 +180,19 @@ public class LlamaStatsStore {
 
     /** 清理超过 days 天没再出现的记录，返回清理条数。 */
     public int purge(int days) {
-        if (days <= 0) {
+        if (days <= 0 || !isLoaded()) {
             return 0;
         }
         long cutoff = System.currentTimeMillis() - days * 86_400_000L;
-        int before = entries.size();
-        entries.entrySet().removeIf(pair -> pair.getValue().lastSeen < cutoff);
-        int removed = before - entries.size();
-        if (removed > 0) {
-            markDirty();
+        synchronized (updates) {
+            var count = new java.util.concurrent.atomic.AtomicInteger();
+            entries.entrySet().removeIf(pair -> {
+                if (pair.getValue().lastSeen >= cutoff) return false;
+                count.incrementAndGet();
+                return true;
+            });
+            if (count.get() > 0) markDirty();
+            return count.get();
         }
-        return removed;
     }
 }

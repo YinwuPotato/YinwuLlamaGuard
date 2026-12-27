@@ -1,12 +1,20 @@
 # YinwuLlamaGuard · 羊驼防卫
 
-**v1.1.0** · [下载最新版](https://github.com/YinwuPotato/YinwuLlamaGuard/releases/latest) · Java 21 · Paper / Folia · [LGPL-3.0](LICENSE)
+**v1.1.1** · [下载 YinwuLlamaGuard-1.1.1.jar](https://github.com/YinwuPotato/YinwuLlamaGuard/releases/download/v1.1.1/YinwuLlamaGuard-1.1.1.jar) · [最新发布](https://github.com/YinwuPotato/YinwuLlamaGuard/releases/latest) · Java 21 · Paper / Folia 1.21.8 · [LGPL-3.0](LICENSE)
 
 玩家附近的羊驼会主动攻击幻翼。每只羊驼根据目标速度、重力和空气阻力选择可命中的目标，无解时停止补发。
 
+## v1.1.1 更新 · 防卫范围与统计保护
+
+- 玩家周围的羊驼按自己的位置搜索幻翼。即使幻翼位于玩家扫描范围之外，只要仍在羊驼的搜索范围内，就会继续计算弹道。
+- 同一轮中，多名玩家附近的同一只羊驼只处理一次。不同区域同时补发口水时，共享同一个全局额度。
+- 重载配置时优先保留尚未保存的统计。关闭统计或数据读取失败时拒绝清理，避免覆盖已有 `data.yml`。
+
+建议先备份 `data.yml`。如需手动编辑统计，先停服再修改。文件读取失败时请根据日志修复后执行 `/ylg reload`。
+
 ## 安装
 
-将 `YinwuLlamaGuard-1.1.0.jar` 放入服务器的 `plugins/` 目录，然后重启服务器。发布包内含 [YinwuPluginLib 1.0.3](https://github.com/YinwuPotato/YinwuPluginLib)，无需单独安装共享库。
+将 `YinwuLlamaGuard-1.1.1.jar` 放入服务器的 `plugins/` 目录，然后重启服务器。发布包内含 [YinwuPluginLib 1.0.4](https://github.com/YinwuPotato/YinwuPluginLib)，无需单独安装共享库。
 
 默认每 5 tick 检查一次，玩家 32 格内的羊驼可参战。使用 `/ylg info` 检查防卫状态。[默认配置](src/main/resources/config.yml)。
 
@@ -44,9 +52,9 @@
 |---|---|---|---|
 | `/yinwullama help`（别名 `/ylg`） | 查看帮助 | — | — |
 | `/ylg stats` | **看着一只羊驼**执行：查看它的战绩（吐出次数 / 击杀幻翼数） | `yinwu.llamaguard.use` | 所有人 |
-| `/ylg toggle` | **看着一只羊驼**执行：开关它的自动防卫（写入 `data.yml`，重启保留） | `yinwu.llamaguard.use` | 所有人 |
+| `/ylg toggle` | **看着一只羊驼**执行：开关它的自动防卫（启用统计并成功保存后写入 `data.yml`） | `yinwu.llamaguard.use` | 所有人 |
 | `/ylg info` | 运行状态：弹道速度/重力/阻力、最近解算、无解停火次数、本秒发射数、限流与派发耗时 | `yinwu.llamaguard.admin` | OP |
-| `/ylg reload` | 重载 `config.yml` 并重读 `data.yml` | `yinwu.llamaguard.admin` | OP |
+| `/ylg reload` | 重载 `config.yml`。若统计有未保存的改动则优先保留，否则重读 `data.yml` | `yinwu.llamaguard.admin` | OP |
 | `/ylg purge [天数]` | 清理超过 N 天没再出现的记录（默认取 `stats.purge-after-days`） | `yinwu.llamaguard.admin` | OP |
 
 > "看着"= 准星 10 格内的羊驼（`getTargetEntity`）。
@@ -57,6 +65,7 @@
 
 | 键 | 默认 | 说明 |
 |---|---|---|
+| `defense.check-interval-ticks` | `5` | 扫描间隔，最少 1 tick。未配置时使用默认值。 |
 | `defense.player-radius` | `32.0` | **以玩家为中心**：羊驼进入防卫模式的距离 |
 | `defense.use-sphere-check` | `false` | `false` = 立方体判定（Bukkit 原生，快）；`true` = 再按真实距离过滤（球体） |
 | `defense.target-radius-horizontal` | `24.0` | **以羊驼为中心**：搜索幻翼的水平半径 |
@@ -95,24 +104,24 @@
 | `stats.enabled` | `true` | 是否记录并持久化战绩 |
 | `stats.notify-owner` | `false` | 击杀幻翼时是否提示羊驼主人 |
 | `stats.save-interval-seconds` | `300` | 定时异步落盘 |
-| `stats.purge-after-days` | `30` | 超过该天数没再出现的记录会被清理（`0` = 不清理） |
+| `stats.purge-after-days` | `30` | 不指定天数时 `/ylg purge` 使用的默认天数。设为 `0` 时需显式指定正数。 |
 
 消息全部在 `messages:` 段，支持 `&` 颜色代码。
 
 ## 工作原理与线程模型（Folia 关键）
 
 ```
-全局定时器（初始延迟 1L，固定周期 5 tick）
+全局定时器（初始延迟 1 tick，默认周期 5 tick）
   └─ 只取在线玩家快照并派发
      └─ atEntity(玩家)                       ← 玩家所属区域线程
-        ├─ 取附近实体，筛出羊驼、判断有没有幻翼
-        ├─ 没有幻翼 → 直接返回（不做无用功）
+        ├─ 筛出附近符合条件的羊驼
+        ├─ 同一轮按羊驼 UUID 去重，避免多人附近重复扫描
         └─ atEntity(羊驼)                    ← 羊驼所属区域线程
            ├─ 在羊驼自己的线程里取附近实体 → 逐只解算弹道
            ├─ 选出最早可命中的幻翼与平射/高抛解
            ├─ 有解才 setTarget(幻翼)          ← 原版机制照常
            └─ 冷却到了就 launchProjectile(LlamaSpit, 解算出的初速)
-                ├─ 全局限流闸门
+                ├─ 检查本秒全局发射额度
                 ├─ 补播 ENTITY_LLAMA_SPIT 音效
                 └─ 统计由 ProjectileLaunchEvent 统一计数
 ```
@@ -127,17 +136,17 @@
 
 | # | 操作 | 期望 |
 |---|---|---|
-| 1 | 在羊驼旁召唤幻翼（距离/高度在弹道包线内） | 5 tick 内羊驼开始吐口水；`/ylg info` 显示参战羊驼 ≥ 1 |
+| 1 | 在羊驼旁召唤幻翼（距离/高度在弹道包线内） | 下一轮扫描后，符合条件的羊驼开始吐口水；`/ylg info` 显示参战羊驼 ≥ 1 |
 | 2 | 观察吐口水频率 | 约 **每 0.25 秒**一发（叠加原版机制后更密） |
 | 3 | 打幻翼看掉血 | 与原版 spit 一致（约 1 点）—— 插件没改伤害 |
-| 4 | 玩家站 24 格外、但羊驼 20 格内有幻翼 | **仍然会打**（证明搜索以羊驼为中心） |
+| 4 | 玩家与羊驼相距 28 格，幻翼在同一方向再向外 11 格 | 幻翼距离玩家 39 格，羊驼在弹道有解时仍会攻击 |
 | 5 | 幻翼在羊驼正上方 12–20 格内 | 有解时会吐；`/ylg info` 显示平射/高抛与实际飞行 tick |
 | 6 | 把 `max-spits-per-second` 临时改成 `20`，放 20 只羊驼 | `/ylg info` 的"本秒已发射"被压到 ~20，限流计数增长 |
-| 7 | `/ylg toggle` 关掉一只 | 它不再参战；**重启后依然关闭**（`data.yml`） |
-| 8 | 击杀幻翼后 `/ylg stats` | 数字 +1，`plugins/YinwuLlamaGuard/data.yml` 有记录 |
+| 7 | `/ylg toggle` 关掉一只 | 启用统计后，它停止防卫，正常停服保存并重启后仍然关闭（`data.yml`） |
+| 8 | 击杀幻翼后 `/ylg stats` | 击杀数加 1，保存后 `plugins/YinwuLlamaGuard/data.yml` 有记录 |
 | 9 | 狼去咬羊驼 | 羊驼仍能正常回击狼（`keep-vanilla-targets` 生效，插件不去抢） |
 | 10 | 把 `speed` 临时改成 `1.5`，用高空目标测试 | 目标超出 1.5 格/tick 的包线时不吐，`/ylg info` 的“无解停火”增长 |
-| 11 | 50 只羊驼 + 20 只幻翼 | TPS 无明显下降；日志无 "Thread failed main thread check" |
+| 11 | 50 只羊驼 + 20 只幻翼 | 记录负载变化，并检查日志有无区域线程错误 |
 
 ## 已知限制
 
@@ -165,21 +174,21 @@
 
 使用 JDK 21 和 Maven 3.9，按 Paper API 1.21.8 编译。仓库内的 [父 POM](parent/pom.xml) 管理编译和打包配置。
 
-首次构建，请先将 [YinwuPluginLib 1.0.3](https://github.com/YinwuPotato/YinwuPluginLib) 和它的父 POM 安装到本地 Maven 仓库。已有对应版本时可直接执行第二组命令。
+首次构建，请先将 [YinwuPluginLib 1.0.4](https://github.com/YinwuPotato/YinwuPluginLib) 和它的父 POM 安装到本地 Maven 仓库。已有对应版本时可直接执行第二组命令。
 
 ```bash
-git clone https://github.com/YinwuPotato/YinwuPluginLib.git
+git clone --branch v1.0.4 --depth 1 https://github.com/YinwuPotato/YinwuPluginLib.git
 cd YinwuPluginLib
 mvn -N -f parent/pom.xml install
 mvn clean install
 cd ..
 
-git clone https://github.com/YinwuPotato/YinwuLlamaGuard.git
+git clone --branch v1.1.1 --depth 1 https://github.com/YinwuPotato/YinwuLlamaGuard.git
 cd YinwuLlamaGuard
 mvn clean package
 ```
 
-生成的文件为 `target/YinwuLlamaGuard-1.1.0.jar`。请使用完整 JAR，`original-` 开头的文件不包含运行库。
+生成的文件为 `target/YinwuLlamaGuard-1.1.1.jar`。请使用完整 JAR，`original-` 开头的文件不包含运行库。
 
 ## 相关链接
 

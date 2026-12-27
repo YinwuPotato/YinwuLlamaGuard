@@ -64,10 +64,7 @@ public class LlamaGuardCommand implements CommandExecutor, TabCompleter {
         if (llama == null) {
             return;
         }
-        LlamaStatsStore.Entry entry = stats.entry(llama.getUniqueId());
-        entry.enabled = !entry.enabled;
-        entry.lastSeen = System.currentTimeMillis();
-        stats.markDirty();
+        LlamaStatsStore.Entry entry = stats.update(llama.getUniqueId(), e -> e.enabled = !e.enabled);
 
         String message = entry.enabled ? config.message("toggled-on") : config.message("toggled-off");
         sender.sendMessage(config.prefix() + message.replace('&', '§'));
@@ -128,13 +125,25 @@ public class LlamaGuardCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(config.prefix() + config.message("no-permission").replace('&', '§'));
             return;
         }
-        plugin.scheduler().global(plugin::reloadAll);
-        sender.sendMessage(config.prefix() + config.message("reloaded").replace('&', '§'));
+        plugin.scheduler().global(() -> {
+            String message = config.prefix() + (plugin.reloadAll()
+                    ? config.message("reloaded").replace('&', '§')
+                    : "§c配置已重载，但 data.yml 读取失败，已暂停数据写入。");
+            if (sender instanceof Player player) {
+                plugin.scheduler().atEntity(player, () -> player.sendMessage(message));
+            } else {
+                sender.sendMessage(message);
+            }
+        });
     }
 
     private void purge(CommandSender sender, String[] args) {
         if (!sender.hasPermission("yinwu.llamaguard.admin")) {
             sender.sendMessage(config.prefix() + config.message("no-permission").replace('&', '§'));
+            return;
+        }
+        if (!config.statsEnabled() || !stats.isLoaded()) {
+            sender.sendMessage(config.prefix() + "§c统计未启用或数据未加载，未执行清理。");
             return;
         }
         int days = config.purgeAfterDays();
@@ -151,7 +160,7 @@ public class LlamaGuardCommand implements CommandExecutor, TabCompleter {
             return;
         }
         int removed = stats.purge(days);
-        stats.saveNow();
+        if (removed > 0) plugin.scheduler().async(stats::saveIfDirty);
         sender.sendMessage(config.prefix() + config.format("purged", "%count%", String.valueOf(removed)));
     }
 

@@ -53,7 +53,7 @@ public class YinwuLlamaGuardPlugin extends YinwuPlugin {
         }
 
         defense.start();
-        if (config.statsEnabled()) {
+        if (config.statsEnabled() && stats.isLoaded()) {
             stats.startAutoSave(config.saveIntervalSeconds());
         }
 
@@ -75,25 +75,27 @@ public class YinwuLlamaGuardPlugin extends YinwuPlugin {
         }
         if (stats != null) {
             stats.stopAutoSave();
-            if (config != null && config.statsEnabled()) {
-                stats.saveNow();
-            }
+            stats.saveIfDirty();
         }
     }
 
     /** 命令 /yinwullama reload 调用。 */
-    public void reloadAll() {
+    public boolean reloadAll() {
         config.reload();
         if (defense != null) {
-            defense.restart(config.checkIntervalTicks());
+            if (config.enabled()) defense.restart(config.checkIntervalTicks());
+            else defense.stop();
         }
         if (stats != null) {
             stats.stopAutoSave();
             if (config.statsEnabled()) {
-                stats.load();
+                if (!stats.load()) return false;
                 stats.startAutoSave(config.saveIntervalSeconds());
+            } else {
+                scheduler().async(stats::saveIfDirty);
             }
         }
+        return true;
     }
 
     public LlamaGuardConfig config() {

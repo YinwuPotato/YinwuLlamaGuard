@@ -16,7 +16,6 @@ import org.yinwu.llamaguard.YinwuLlamaGuardPlugin;
 import org.yinwu.llamaguard.config.LlamaGuardConfig;
 import org.yinwu.llamaguard.data.LlamaStatsStore;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 全局定时器（初始延迟 1L，周期 check-interval-ticks）
  *   └─ 只取在线玩家快照并派发
  *      └─ atEntity(玩家)  ← 玩家所属区域线程
- *         ├─ 取附近实体，筛出羊驼、判断有没有幻翼（没有就直接返回）
+     *         ├─ 取附近羊驼，同轮按 UUID 去重
  *         └─ atEntity(羊驼) ← 羊驼所属区域线程
  *            ├─ 在羊驼自己的线程里取附近实体 → 选最近的幻翼（不跨区域读实体）
  *            ├─ setTarget（保留原版机制）
@@ -55,7 +54,7 @@ public class LlamaDefenseManager {
     private final Map<UUID, UUID> llamaOwners = new ConcurrentHashMap<>();
 
     /** 当前这一秒内插件发射了多少发（全局限流用）。 */
-    private final AtomicInteger spitsThisWindow = new AtomicInteger();
+    private volatile AtomicInteger spitsThisWindow = new AtomicInteger();
     private volatile long windowStart = System.currentTimeMillis();
     private final AtomicInteger rateLimitedTotal = new AtomicInteger();
     private final AtomicInteger extraSpitsTotal = new AtomicInteger();
@@ -119,12 +118,15 @@ public class LlamaDefenseManager {
         long now = System.currentTimeMillis();
         if (now - windowStart >= 1000L) {
             windowStart = now;
-            spitsThisWindow.set(0);
+            // 更换窗口而非清零，避免上个窗口未完成的投射回滚到本窗口。
+            spitsThisWindow = new AtomicInteger();
+            lastExtraSpit.entrySet().removeIf(e -> now - e.getValue() >= config.extraSpitCooldownMillis());
         }
 
         handledLlamas.set(0);
+        var scheduled = ConcurrentHashMap.<UUID>newKeySet();
         for (Player player : plugin.getServer().getOnlinePlayers()) {
-            plugin.scheduler().atEntity(player, () -> scanForPlayer(player));
+            plugin.scheduler().atEntity(player, () -> scanForPlayer(player, scheduled));
         }
 
         lastDispatchMicros = (System.nanoTime() - begin) / 1000L;
@@ -132,38 +134,24 @@ public class LlamaDefenseManager {
 
     // ---- 玩家所属区域线程 ----
 
-    private void scanForPlayer(Player player) {
-        if (!player.isOnline() || player.isDead()) {
+    private void scanForPlayer(Player player, java.util.Set<UUID> scheduled) {
+        if (!config.enabled() || !player.isOnline() || player.isDead()) {
             return;
         }
 
         double radius = config.playerRadius();
         List<Entity> nearby = player.getNearbyEntities(radius, radius, radius);
 
-        boolean anyPhantom = false;
-        List<Llama> llamas = new ArrayList<>();
-        for (Entity entity : nearby) {
-            if (entity instanceof Phantom) {
-                anyPhantom = true;
-            } else if (entity instanceof Llama llama && isEligible(llama, player, radius)) {
-                llamas.add(llama);
-            }
-        }
-
-        // B8：附近没有幻翼就什么都不做（不做无用扫描、不发投射物）
-        if (!anyPhantom || llamas.isEmpty()) {
-            return;
-        }
-
+        // 玩家范围只决定哪些羊驼参战。幻翼可能在玩家范围外、羊驼射程内。
         int max = config.maxLlamasPerPlayer();
         int count = 0;
-        for (Llama llama : llamas) {
-            if (max > 0 && count >= max) {
-                break;
-            }
+        for (Entity entity : nearby) {
+            if (!(entity instanceof Llama llama) || !isEligible(llama, player, radius)) continue;
+            if (!scheduled.add(llama.getUniqueId())) continue;
             count++;
             handledLlamas.incrementAndGet();
             plugin.scheduler().atEntity(llama, () -> handleLlama(llama));
+            if (max > 0 && count >= max) break;
         }
     }
 
@@ -189,12 +177,12 @@ public class LlamaDefenseManager {
     // ---- 羊驼所属区域线程 ----
 
     private void handleLlama(Llama llama) {
-        if (llama.isDead() || !llama.isValid()) {
+        if (!config.enabled() || llama.isDead() || !llama.isValid()) {
             return;
         }
 
-        LlamaStatsStore.Entry entry = stats.entry(llama.getUniqueId());
-        if (!entry.enabled) {
+        LlamaStatsStore.Entry entry = stats.peek(llama.getUniqueId());
+        if (entry != null && !entry.enabled) {
             return;
         }
 
@@ -227,7 +215,7 @@ public class LlamaDefenseManager {
         }
 
         Phantom target = engagement.target();
-        entry.lastSeen = System.currentTimeMillis();
+        if (entry != null) entry.lastSeen = System.currentTimeMillis();
 
         if (config.modeUsesVanillaAi()) {
             llama.setTarget(target);
@@ -307,11 +295,6 @@ public class LlamaDefenseManager {
             return;
         }
 
-        if (config.maxSpitsPerSecond() > 0 && spitsThisWindow.get() >= config.maxSpitsPerSecond()) {
-            rateLimitedTotal.incrementAndGet();
-            return;
-        }
-
         Location eye = llama.getEyeLocation();
         Vector direction = solution.launchVelocity();
         if (direction.lengthSquared() < 1.0E-6) {
@@ -328,13 +311,20 @@ public class LlamaDefenseManager {
         }
         direction.normalize().multiply(config.extraSpitSpeed());
 
-        LlamaSpit spit = llama.launchProjectile(LlamaSpit.class, direction);
-        if (spit == null) {
+        AtomicInteger window = spitsThisWindow;
+        if (!reserve(window, config.maxSpitsPerSecond())) {
+            rateLimitedTotal.incrementAndGet();
             return;
+        }
+        LlamaSpit spit = null;
+        try {
+            spit = llama.launchProjectile(LlamaSpit.class, direction);
+            if (spit == null) return;
+        } finally {
+            if (spit == null) window.decrementAndGet();
         }
 
         lastExtraSpit.put(id, now);
-        spitsThisWindow.incrementAndGet();
         extraSpitsTotal.incrementAndGet();
         lastFlightTicks = solution.flightTicks();
         lastLaunchPitch = solution.pitchDegrees();
@@ -348,6 +338,15 @@ public class LlamaDefenseManager {
                 + "，飞行 " + String.format("%.2f", solution.flightTicks()) + " tick"
                 + "，仰角 " + String.format("%.1f", solution.pitchDegrees()) + "°"
                 + "，" + lastArc + "（本轮已发 " + spitsThisWindow.get() + " 发）");
+    }
+
+    private static boolean reserve(AtomicInteger window, int limit) {
+        int previous;
+        do {
+            previous = window.get();
+            if (limit > 0 && previous >= limit) return false;
+        } while (!window.compareAndSet(previous, previous + 1));
+        return true;
     }
 
     // ---- 供 /ylg info ----
