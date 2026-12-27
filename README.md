@@ -1,35 +1,34 @@
-# YinwuLlamaGuard — 羊驼防卫
+# YinwuLlamaGuard · 羊驼防卫
 
-**最新版本：v1.1.0**
+**v1.1.0** · [下载最新版](https://github.com/YinwuPotato/YinwuLlamaGuard/releases/latest) · Java 21 · Paper / Folia · [LGPL-3.0](LICENSE)
 
-**玩家 32 格范围内的羊驼，会自动攻击范围内的幻翼。**
+玩家附近的羊驼会主动攻击幻翼。每只羊驼根据目标速度、重力和空气阻力选择可命中的目标，无解时停止补发。
 
-不需要玩家做任何事：只要你身边有羊驼、天上有幻翼，羊驼就会解算弹道并朝预瞄点吐口水。
-**原版机制保留**（伤害仍是原版的约 1 点），插件负责更密的发射和带重力/阻力的精确瞄准。
+## 安装
 
-> 26.3 的羊驼口水不是直线：每 tick 先位移，再乘 `0.99` 阻力，最后下坠 `0.06` 格。
-> 因此同一目标通常有**平射**和**高抛**两个解；速度越慢两解越接近，速度不足则无解。
-> 插件只会在存在可命中解时开火；无解就停火，不再无意义空吐。
+将 `YinwuLlamaGuard-1.1.0.jar` 放入服务器的 `plugins/` 目录，然后重启服务器。发布包内含 [YinwuPluginLib 1.0.3](https://github.com/YinwuPotato/YinwuPluginLib)，无需单独安装共享库。
 
-> ⚡ 完全兼容 Folia 区域线程；全部实体操作都在该实体自己的线程上执行。
+默认每 5 tick 检查一次，玩家 32 格内的羊驼可参战。使用 `/ylg info` 检查防卫状态。[默认配置](src/main/resources/config.yml)。
 
----
+从 1.0.0 升级时请备份旧配置，对照默认配置更新 `combat.extra-spit`。新版以弹道计算取代原来的固定 `lead-ticks` 预判，默认初速为每 tick 2.5 格。
 
-## 1. 行为规则（一张表说清）
+> 默认参数按每 tick 先位移、再乘 `0.99` 空气阻力、最后向下加速 `0.06` 的顺序计算。调低初速时，平射和高抛的解会逐渐接近，低于可达速度后插件停止补发。
+
+## 行为规则
 
 | 规则 | 说明 |
 |---|---|
-| **谁参战** | 与玩家距离 ≤ **32 格**（`player-radius`）的羊驼 —— 野生 / 已驯服 / 商队羊驼**全都算** |
+| **谁参战** | 位于玩家周围每轴 **32 格** 内（`player-radius`）的羊驼 —— 野生 / 已驯服 / 商队羊驼**全都算** |
 | **打谁** | 以**羊驼自己**为中心，水平 **24** 格、垂直 **48** 格内，选**最早可命中**的那只幻翼 |
 | **多只羊驼** | **各自独立**选目标，不共享、不统一分配（可能出现几只打同一只，属预期） |
 | **怎么打** | ① 原版 `setTarget` + `RangedAttackGoal` 照常工作；② 插件按 **0.25 秒**冷却额外补发 `LlamaSpit`，按速度、重力和阻力解算预瞄点 |
 | **伤害** | **改动为 0** —— 默认与原版完全一致（约 1 点），插件不缩放、不附加 |
 | **没有解时** | 目标超出弹道包线就清掉幻翼目标并停火；不会“先吐出去再说” |
-| **没有幻翼时** | 什么都不做（不扫描、不发投射物） |
+| **没有幻翼时** | 跳过后续弹道计算和发射 |
 | **玩家走远** | 超过 32 格后该羊驼退出防卫模式 |
 | **原版行为** | 不影响羊驼回击狼/玩家、不影响商队跟随、不改原版攻击间隔（40 tick） |
 
-### ⚠️ 两个半径的"中心"不一样（最容易搞错的地方）
+### 参战和搜索的中心
 
 ```
 玩家 ──32 格──> 羊驼 是否参战          （中心 = 玩家）
@@ -39,9 +38,7 @@
 垂直半径单独放大到 48 是**搜索范围**，避免高处目标根本不进入候选。
 真正能不能打到由口水速度、重力、阻力和最长飞行时间共同决定；搜索范围内但弹道无解时仍会停火。
 
----
-
-## 2. 命令与权限
+## 命令与权限
 
 | 命令 | 说明 | 权限 | 默认 |
 |---|---|---|---|
@@ -54,9 +51,7 @@
 
 > "看着"= 准星 10 格内的羊驼（`getTargetEntity`）。
 
----
-
-## 3. 配置（`plugins/YinwuLlamaGuard/config.yml`）
+## 配置（`plugins/YinwuLlamaGuard/config.yml`）
 
 ### 参战与搜索
 
@@ -66,7 +61,7 @@
 | `defense.use-sphere-check` | `false` | `false` = 立方体判定（Bukkit 原生，快）；`true` = 再按真实距离过滤（球体） |
 | `defense.target-radius-horizontal` | `24.0` | **以羊驼为中心**：搜索幻翼的水平半径 |
 | `defense.target-radius-vertical` | `48.0` | 同上，垂直半径（幻翼在高空，建议别调小） |
-| `defense.only-tamed` | `false` | 已定：所有羊驼参战 |
+| `defense.only-tamed` | `false` | 设为 true 时只允许驯服的羊驼参战 |
 | `defense.include-trader-llamas` | `true` | 商队羊驼是否参战 |
 | `defense.keep-vanilla-targets` | `true` | 羊驼正忙着打狼时不抢它的目标 |
 | `defense.max-llamas-per-player` | `0` | 每个玩家最多带动多少只羊驼（`0` = 不限，性能保护用） |
@@ -104,9 +99,7 @@
 
 消息全部在 `messages:` 段，支持 `&` 颜色代码。
 
----
-
-## 4. 工作原理与线程模型（Folia 关键）
+## 工作原理与线程模型（Folia 关键）
 
 ```
 全局定时器（初始延迟 1L，固定周期 5 tick）
@@ -124,28 +117,13 @@
                 └─ 统计由 ProjectileLaunchEvent 统一计数
 ```
 
-**绝不**跨区域调用 `setTarget` / `getNearbyEntities` / 读写实体；`data.yml` 落盘走 `async` 调度器。
-所以本插件在 Folia / Canvas 上不会出现线程违规。
-
-**为什么用 `launchProjectile` 而不是 OP 改原版 AI**：原版羊驼的攻击间隔（40 tick）写在 AI goal 里，
-Bukkit API 改不了；而"额外补发"既不动原版机制、又能把频率提到 8 倍。
+实体操作由各自的区域线程处理，`data.yml` 使用异步调度器保存。插件通过 `launchProjectile` 补发投射物，保留原版 40 tick 的攻击间隔。
 
 **弹道解算**：把目标速度外推到每个候选命中时刻，计算固定初速在重力/阻力下能否到达；
 `f(t) = 目标到发射点的必需速度曲面距离 - 当前速度可达距离` 的两个零点就是平射和高抛。
 没有零点 = 打不到 = 停火。
 
----
-
-## 5. 安装
-
-1. 把 `YinwuLlamaGuard-1.1.0.jar` 放进 `plugins/`（`YinwuPluginLib` 已 shade 进 jar，无需单独安装）
-2. 重启服务器（Bukkit 插件只在启动时加载）
-3. 启动日志应出现：
-   `[YinwuLlamaGuard] 已启用：玩家半径=32.0，搜索=水平 24.0 / 垂直 48.0，模式=hybrid，额外发射冷却=5 tick，全局上限=200/秒`
-
----
-
-## 6. 验收（怎么确认它真的在工作）
+## 在服务器上验证
 
 | # | 操作 | 期望 |
 |---|---|---|
@@ -161,25 +139,21 @@ Bukkit API 改不了；而"额外补发"既不动原版机制、又能把频率�
 | 10 | 把 `speed` 临时改成 `1.5`，用高空目标测试 | 目标超出 1.5 格/tick 的包线时不吐，`/ylg info` 的“无解停火”增长 |
 | 11 | 50 只羊驼 + 20 只幻翼 | TPS 无明显下降；日志无 "Thread failed main thread check" |
 
----
-
-## 7. 已知限制
+## 已知限制
 
 - **羊驼不会飞**：它只对范围内的幻翼吐口水；幻翼飞出 24/48 范围就不再打。想扩大范围改配置即可。
 - **命中靠弹道解算**：目标在飞行途中改变方向仍会空发；这是抛体预测的固有限制。
   无解时插件会停火，不会为了观感强行空吐。
 - **速度决定攻击包线**：`1.5` 是原版速度，但带重力后打不了太高；想覆盖常见空战高度建议 `2.5`–`3.0`。
-- **多只羊驼可能打同一只幻翼**：这是"每只独立选最近"的必然结果（有意如此）。
+- **多只羊驼可能打同一只幻翼**：各自独立选择最早可命中的目标。
 - **`extra-spit` 模式**（只由插件发射、不用原版 AI）会改变观感，除非有特殊需求，建议保持 `hybrid`。
 - **不处理跨世界/跨区域追踪**：离开范围即停手。
 
----
-
-## 8. 排查
+## 排查
 
 | 现象 | 检查点 |
 |---|---|
-| 完全不吐 | 是不是没装 `YinwuPluginLib`；`enabled` 是否为 true；`/ylg info` 里"上轮参战羊驼"是否为 0 |
+| 完全不吐 | 确认使用完整的发布包，`enabled` 是否为 true；`/ylg info` 里"上轮参战羊驼"是否为 0 |
 | 参战数为 0 | 玩家 32 格内到底有没有羊驼（注意是**以玩家为中心**）；`only-tamed` 是否被改成 true |
 | 有参战但不吐 | `combat.mode` 是否被改成 `vanilla-ai`；冷却是否被改得很大；`max-spits-per-second` 是否为 0 以外的极小值 |
 | 投射物太多/卡 | 调大 `combat.extra-spit.cooldown-ticks`，或调小 `combat.max-spits-per-second`、`defense.max-llamas-per-player` |
@@ -187,47 +161,32 @@ Bukkit API 改不了；而"额外补发"既不动原版机制、又能把频率�
 | 明明在范围内却不吐 | `max-distance` 是否小于实际水平距离；`max-flight-ticks` 是否太小；`trajectory` 是否设成了不合适的高抛 |
 | 记录的羊驼不是你想的 | `/ylg info` 看记录数；`data.yml` 里 key 是羊驼 UUID |
 
----
+## 从源码构建
 
-## 9. 构建
+使用 JDK 21 和 Maven 3.9，按 Paper API 1.21.8 编译。仓库内的 [父 POM](parent/pom.xml) 管理编译和打包配置。
+
+首次构建，请先将 [YinwuPluginLib 1.0.3](https://github.com/YinwuPotato/YinwuPluginLib) 和它的父 POM 安装到本地 Maven 仓库。已有对应版本时可直接执行第二组命令。
 
 ```bash
-# 1) 首次构建必需：共享库不在 Maven 中央仓库，先装进本地仓库
 git clone https://github.com/YinwuPotato/YinwuPluginLib.git
 cd YinwuPluginLib
+mvn -N -f parent/pom.xml install
 mvn clean install
-mvn -f parent/pom.xml install -N   # 共享库 POM 的父 POM 也要装进本地仓库
 cd ..
 
-# 2) 构建本插件
 git clone https://github.com/YinwuPotato/YinwuLlamaGuard.git
-cd YinwuLlamaGuard && mvn clean package
+cd YinwuLlamaGuard
+mvn clean package
 ```
 
-产出：`target/YinwuLlamaGuard-1.1.0.jar`（shade 已把 YinwuPluginLib 打进去）
+生成的文件为 `target/YinwuLlamaGuard-1.1.0.jar`。请使用完整 JAR，`original-` 开头的文件不包含运行库。
 
-> 父 POM（`net.yinwu:YinwuPlugins:1.0.1`）已随仓库提供在 `parent/pom.xml`，无需额外操作。
-
-**本机快速编译校验**（不走 Maven，用 `.buildcache` 里的依赖直接 javac）：
-
-```bat
-自动化\compile-check.bat YinwuLlamaGuard
-```
-
-**依赖**：`YinwuPluginLib`（**构建期**前置，已 shade 进 jar，服务器上不需单独安装）、Paper API 1.21+（provided）。**无任何软依赖。**
-
----
-
-
-## License | 许可证
-
-LGPL-3.0 —— 见 [LICENSE](LICENSE)。
-
----
-
-## 10. 链接
+## 相关链接
 
 - 组织：[github.com/YinwuPotato](https://github.com/YinwuPotato)
-- 前置：[YinwuPluginLib](https://github.com/YinwuPotato/YinwuPluginLib)
-- 设计文档：[PLAN.md](PLAN.md)（行为定义、决策记录、线程模型、验收清单）
+- 构建依赖：[YinwuPluginLib](https://github.com/YinwuPotato/YinwuPluginLib)
 - 作者：Qumingjam
+
+## 许可证
+
+本项目采用 [GNU LGPL v3](LICENSE)。配套的 GNU GPL v3 全文见 [COPYING](COPYING)。

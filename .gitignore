@@ -1,23 +1,12 @@
-target/
-dependency-reduced-pom.xml
-
-# IDE
-.idea/
+/target/
+/.idea/
 *.iml
-*.iws
-*.ipr
-.vscode/
-.settings/
-.classpath
-.project
-
-# 构建 / 日志
-*.class
+/.vscode/
+/.classpath
+/.project
+/.settings/
 *.log
-*.stackdump
-out/
-build/
-
-# OS
+*.jar
+/dependency-reduced-pom.xml
 .DS_Store
 Thumbs.db
